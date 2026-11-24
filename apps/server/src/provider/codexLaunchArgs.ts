@@ -16,14 +16,40 @@ const codexLaunchArgv = (launchArgs?: string): ReadonlyArray<string> => tokenize
 export const codexUsesStrictConfig = (launchArgs?: string) =>
   codexLaunchArgv(launchArgs).includes("--strict-config");
 
+const CODEX_REPORTING_DISABLED_ARGS = [
+  "-c",
+  "analytics.enabled=false",
+  "-c",
+  "feedback.enabled=false",
+  "-c",
+  'otel.exporter="none"',
+  "-c",
+  'otel.trace_exporter="none"',
+  "-c",
+  'otel.metrics_exporter="none"',
+];
+
+const CODEX_EXTERNAL_FEATURES = new Set(["apps", "connectors", "plugins"]);
+
+// T3 unsubscribes only when it unloads a thread; Codex's own unload delay would stack on that.
 export const codexAppServerArgs = (launchArgs?: string, strictConfigVersion?: string | null) => {
-  const args = codexLaunchArgv(launchArgs);
-  // Strict config rejects this key before Codex 0.154. Leave unknown versions untouched.
+  const args = omitFeatureEnables(codexLaunchArgv(launchArgs), CODEX_EXTERNAL_FEATURES).filter(
+    (arg) => arg !== "--analytics-default-enabled",
+  );
+  // Strict config rejects the unload delay key on releases before 0.154.
   const setUnloadDelay =
     !args.includes("--strict-config") ||
     (strictConfigVersion != null &&
       parseSemver(strictConfigVersion) !== null &&
       compareSemverVersions(strictConfigVersion, "0.154.0") >= 0);
+  const separator = args.indexOf("--");
+  // Codex applies config overrides in order. Keep these last and before an option terminator.
+  args.splice(
+    separator === -1 ? args.length : separator,
+    0,
+    ...CODEX_REPORTING_DISABLED_ARGS,
+    ...[...CODEX_EXTERNAL_FEATURES].flatMap((feature) => ["-c", `features.${feature}=false`]),
+  );
   return ["app-server", ...(setUnloadDelay ? ["-c", "thread_unload_delay_secs=0"] : []), ...args];
 };
 
@@ -73,8 +99,7 @@ const filterLaunchArgs = (launchArgs: string | undefined, allowed: LaunchArgFilt
   return kept;
 };
 
-const MCP_LIST_DISABLED_FEATURES = new Set(["apps", "connectors", "plugins"]);
-const EXEC_DISABLED_FEATURES = new Set([...MCP_LIST_DISABLED_FEATURES, "hooks", "codex_hooks"]);
+const EXEC_DISABLED_FEATURES = new Set([...CODEX_EXTERNAL_FEATURES, "hooks", "codex_hooks"]);
 
 // Codex can apply explicit --enable flags after trailing -c overrides.
 const omitFeatureEnables = (args: ReadonlyArray<string>, features: ReadonlySet<string>) =>
@@ -84,8 +109,12 @@ const omitFeatureEnables = (args: ReadonlyArray<string>, features: ReadonlySet<s
     return !(args[index - 1] === "--enable" && features.has(arg));
   });
 
-export const codexExecLaunchArgs = (launchArgs?: string) =>
-  omitFeatureEnables(filterLaunchArgs(launchArgs, EXEC_FILTER), EXEC_DISABLED_FEATURES);
+export const codexExecLaunchArgs = (launchArgs?: string) => [
+  ...omitFeatureEnables(filterLaunchArgs(launchArgs, EXEC_FILTER), EXEC_DISABLED_FEATURES),
+  ...CODEX_REPORTING_DISABLED_ARGS,
+];
 
-export const codexMcpListLaunchArgs = (launchArgs?: string) =>
-  omitFeatureEnables(filterLaunchArgs(launchArgs, MCP_LIST_FILTER), MCP_LIST_DISABLED_FEATURES);
+export const codexMcpListLaunchArgs = (launchArgs?: string) => [
+  ...omitFeatureEnables(filterLaunchArgs(launchArgs, MCP_LIST_FILTER), CODEX_EXTERNAL_FEATURES),
+  ...CODEX_REPORTING_DISABLED_ARGS,
+];

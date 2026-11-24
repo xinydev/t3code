@@ -626,17 +626,18 @@ export const OpenCodeDriver: ProviderDriver<
           loadOpenCode2Models,
           processEnv,
           host.compatibility,
+          host.allowOptionalProviderRequests !== false,
         ).pipe(
           Effect.annotateLogs({ providerInstanceId: instanceId }),
           Effect.annotateSpans({ providerInstanceId: instanceId }),
         ),
-        usageLimits: checkUsageLimits,
+        usageLimits: host.allowOptionalProviderRequests === false ? Effect.void : checkUsageLimits,
       },
       { concurrency: "unbounded" },
     ).pipe(
       Effect.map(({ provider, usageLimits, installedVersion }) => ({
         ...provider,
-        usageLimits,
+        ...(usageLimits === undefined ? {} : { usageLimits }),
         ...(installedVersion === undefined ? {} : { installedVersion }),
       })),
       Effect.map(stampIdentity),
@@ -761,8 +762,9 @@ export const OpenCodeDriver: ProviderDriver<
       initialSnapshot: (settings) =>
         makePendingOpenCodeProvider(settings.provider).pipe(Effect.map(stampIdentity)),
       checkProvider,
-      checkUsageLimits,
-      recoverUsageOnInterval: true,
+      ...(host.allowOptionalProviderRequests === false
+        ? {}
+        : { checkUsageLimits, recoverUsageOnInterval: true }),
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) => {
         let enriched = snapshot;
         let catalog: ReadonlyArray<OpenCode2Model> | undefined;
@@ -823,7 +825,7 @@ export const OpenCodeDriver: ProviderDriver<
       // A scan never installs OpenCode: without an offline probe result it fails and keeps the
       // last inventory rather than guessing 1.x.
       snapshotForCwd: (cwd) =>
-        !effectiveConfig.enabled
+        !effectiveConfig.enabled || host.allowOptionalProviderRequests === false
           ? snapshot.getSnapshot
           : runtimeProbe.get.pipe(
               Effect.mapError(

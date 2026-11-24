@@ -54,6 +54,10 @@ import {
 } from "../workspace/restoreMissingWorktree.ts";
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as EventSink from "./EventSink.ts";
+import {
+  AutomaticProviderContext,
+  isAutomaticProviderPrompt,
+} from "../provider/t3ProviderIntegrations.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
@@ -420,6 +424,7 @@ export const layer: Layer.Layer<
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
+    const automaticContext = yield* AutomaticProviderContext;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -701,12 +706,8 @@ export const layer: Layer.Layer<
       const checkpointScope = projection.checkpointScopes.find(
         (candidate) => candidate.id === rootNode?.checkpointScopeId,
       );
-      // Older versions also stored subagent replies as history handoffs. Their
-      // queued completion messages carry the results without a history budget.
-      const subagentResultTransfers = new Set(
-        projection.contextTransfers
-          .filter((transfer) => transfer.type === "subagent_result")
-          .map((transfer) => transfer.id),
+      const contextTransfersById = new Map(
+        projection.contextTransfers.map((transfer) => [transfer.id, transfer]),
       );
       const isPendingForRun = (handoff: OrchestrationV2ContextHandoff, anyProviderThread = false) =>
         handoff.status === "ready" &&
@@ -740,12 +741,24 @@ export const layer: Layer.Layer<
       const isSideChatHandoff = (handoff: OrchestrationV2ContextHandoff) =>
         projection.thread.lineage.sideChat === true &&
         ContextHandoffService.isSideChatContextHandoff(handoff);
-      const handoffs = projection.contextHandoffs.filter(
-        (handoff) =>
+      const handoffs = projection.contextHandoffs.filter((handoff) => {
+        const transfer =
+          handoff.transferId == null ? undefined : contextTransfersById.get(handoff.transferId);
+        // The same transfer type is also used for recovery within a provider instance.
+        const switchesProvider =
+          transfer?.type === "provider_handoff" &&
+          transfer.sourceThreadId === transfer.targetThreadId &&
+          transfer.sourceProviderInstanceId !== null &&
+          transfer.targetProviderInstanceId === run.providerInstanceId &&
+          transfer.sourceProviderInstanceId !== transfer.targetProviderInstanceId;
+        // Older subagent results were stored as handoffs. Their queued messages carry the results.
+        return (
+          (automaticContext || switchesProvider) &&
           !isSideChatHandoff(handoff) &&
-          (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
-          isPendingForRun(handoff),
-      );
+          transfer?.type !== "subagent_result" &&
+          isPendingForRun(handoff)
+        );
+      });
       // Carried forward until a provider turn accepts them, also after a provider switch. A fresh
       // session starts without them, and an unscheduled fresh run retires them. A schedule's fresh
       // run is a side conversation, so the thread's next turn still gets them.
@@ -755,7 +768,8 @@ export const layer: Layer.Layer<
           handoff.delivery === undefined &&
           isPendingForRun(handoff, true),
       );
-      const sideChatHandoff = run.freshContext === true ? undefined : carriedSideChatHandoffs[0];
+      const sideChatHandoff =
+        !automaticContext || run.freshContext === true ? undefined : carriedSideChatHandoffs[0];
       const nativeForkTransfer = projection.contextTransfers.find(
         (transfer) =>
           transfer.type === "fork" &&
@@ -841,6 +855,13 @@ export const layer: Layer.Layer<
           });
         },
       );
+      if (!automaticContext && isAutomaticProviderPrompt(providerMessage, resumeSource ?? run)) {
+        return yield* settleStartFailure({
+          signal: "automatic-prompt-disabled",
+          title: "Automatic prompt skipped",
+          error: new Error("Automatic provider prompts are disabled in this build."),
+        });
+      }
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS
@@ -1198,6 +1219,7 @@ export const layer: Layer.Layer<
         return;
       }
       const session = sessionResult.success;
+      const includeThreadReadInstructions = automaticContext;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       // A compaction carries no inline history, so with a full summary still pending the native
       // session holds none of the conversation: compacting it would summarize nothing.
@@ -1350,13 +1372,13 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const messageText = withMessageSenderNote(
-        providerMessage,
-        projectComposerContextForProvider({
-          text: providerMessage.text,
-          records: providerMessage.context?.records ?? [],
-        }),
-      );
+      const projectedText = projectComposerContextForProvider({
+        text: providerMessage.text,
+        records: providerMessage.context?.records ?? [],
+      });
+      const messageText = automaticContext
+        ? withMessageSenderNote(providerMessage, projectedText)
+        : projectedText;
       const slashCommand = isSlashCommandMessage(providerMessage);
       const goalDriver =
         session.driver === "codex" ||
@@ -1365,28 +1387,35 @@ export const layer: Layer.Layer<
       const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =
-        run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
+        !automaticContext ||
+        run.outputSchema === undefined ||
+        goalCommand ||
+        isProviderCommand(providerMessage)
           ? messageText
           : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
-      const noteContinuation = isRestartNoteContinuation(
-        run,
-        projection.runs,
-        projection.providerTurns,
-        projection.attempts,
-      );
+      const noteContinuation =
+        automaticContext &&
+        isRestartNoteContinuation(
+          run,
+          projection.runs,
+          projection.providerTurns,
+          projection.attempts,
+        );
       let compactionMessageIdSet: ReadonlySet<string> | undefined;
       const compactionMessageIds = () =>
         (compactionMessageIdSet ??= new Set(
           projection.messages.filter(isSlashCommandMessage).map((candidate) => candidate.id),
         ));
-      const restartCancelledWork = pendingRestartCancelledBackgroundWork({
-        runs: projection.runs,
-        providerTurns: projection.providerTurns,
-        compactionMessageIds,
-        run,
-        attempts: projection.attempts,
-      });
+      const restartCancelledWork = automaticContext
+        ? pendingRestartCancelledBackgroundWork({
+            runs: projection.runs,
+            providerTurns: projection.providerTurns,
+            compactionMessageIds,
+            run,
+            attempts: projection.attempts,
+          })
+        : [];
       // The turn start context omits settled tasks, so read them only after a Stop disposed some.
       // A failed read fails the start: a turn that ran without the note would count as telling it.
       const stoppedRunIds = projection.runs
@@ -1395,7 +1424,9 @@ export const layer: Layer.Layer<
         )
         .map((source) => source.id);
       const stoppedTasks =
-        stoppedRunIds.length === 0 || compactionMessageIds().has(run.userMessageId)
+        !automaticContext ||
+        stoppedRunIds.length === 0 ||
+        compactionMessageIds().has(run.userMessageId)
           ? []
           : pendingStoppedDelegatedTasks({
               providerThreadId: run.providerThreadId,
@@ -1579,6 +1610,7 @@ export const layer: Layer.Layer<
       };
       const prepareRetryHandoff = Effect.fn("ProviderTurnStartService.prepareRetryHandoff")(
         function* (context: ReturnType<typeof handoffContextForThread>) {
+          if (!automaticContext) return { handoffs: [], attachments: [] };
           const { missedRunIds, coveredItemIds, missedRuns, acceptedAttempts } = context;
           const missedHistory =
             missedRunIds.size === 0
@@ -1637,6 +1669,16 @@ export const layer: Layer.Layer<
           return { handoffs, attachments };
         },
       );
+      const switchDelta = automaticContext
+        ? undefined
+        : handoffs.findLast((handoff) => handoff.strategy === "delta_since_target_last_seen");
+      const switchTransfer =
+        switchDelta?.transferId == null
+          ? undefined
+          : contextTransfersById.get(switchDelta.transferId);
+      const shouldRecoverContext = automaticContext || switchTransfer !== undefined;
+      const recoverySourceInstanceId =
+        switchTransfer?.sourceProviderInstanceId ?? providerThread.providerInstanceId;
       const prepareRecoveryHandoff = Effect.fn("ProviderTurnStartService.prepareRecoveryHandoff")(
         function* () {
           const transferId = yield* idAllocator.allocate.contextTransfer({
@@ -1648,19 +1690,29 @@ export const layer: Layer.Layer<
           const history = yield* projectionStore.getTurnStartHistory(input.threadId);
           const boundary = contextBoundaryOrdinal({ runs: projection.runs, turnItems: history });
           const from = Math.max(1, boundary);
+          const keptRunIds = new Set(
+            projection.runs
+              .filter(
+                (source) =>
+                  source.ordinal >= boundary &&
+                  source.ordinal < run.ordinal &&
+                  source.status !== "rolled_back",
+              )
+              .map((source) => source.id),
+          );
           const handoff = yield* contextHandoffService.prepareProviderHandoff({
             threadId: projection.thread.id,
             targetRunId: run.id,
             transferId,
             fromProviderThreadIds: [providerThread.id],
             toProviderThreadId: providerThread.id,
-            fromProviderInstanceId: providerThread.providerInstanceId,
+            fromProviderInstanceId: recoverySourceInstanceId,
             toProviderInstanceId: run.providerInstanceId,
             coveredRunOrdinals: { from, to: Math.max(from, run.ordinal - 1) },
             strategy: "full_thread_summary",
             runs: projection.runs,
             items: [
-              ...(boundary === 0
+              ...(automaticContext && boundary === 0
                 ? yield* ContextHandoffService.readInheritedHandoffItems(
                     projectionStore,
                     projection.thread,
@@ -1668,14 +1720,8 @@ export const layer: Layer.Layer<
                 : []),
               ...history.filter((item) =>
                 item.runId === null
-                  ? boundary === 0
-                  : projection.runs.some(
-                      (source) =>
-                        source.id === item.runId &&
-                        source.ordinal >= boundary &&
-                        source.ordinal < run.ordinal &&
-                        source.status !== "rolled_back",
-                    ),
+                  ? automaticContext && boundary === 0
+                  : keptRunIds.has(item.runId),
               ),
             ],
             createdAt,
@@ -1697,6 +1743,7 @@ export const layer: Layer.Layer<
       let resumedRetryHandoff: Effect.Success<ReturnType<typeof prepareRetryHandoff>> | undefined;
       let resumedHandoffContext: ReturnType<typeof handoffContextForThread> | undefined;
       let portableForkFallback: OrchestrationV2ContextHandoff | undefined;
+      let forkedWithoutHistory = false;
       let recoveryTurnItem: OrchestrationV2TurnItem | undefined;
       // The summary handoff, its transfer and the item showing it, for a turn moved to a fresh session.
       const recoveryRecords = Effect.fn("ProviderTurnStartService.recoveryRecords")(function* () {
@@ -1767,9 +1814,9 @@ export const layer: Layer.Layer<
               type: "provider_handoff",
               sourceThreadId: projection.thread.id,
               targetThreadId: projection.thread.id,
-              sourcePoint: { threadId: projection.thread.id },
+              sourcePoint: switchTransfer?.sourcePoint ?? { threadId: projection.thread.id },
               basePoint: null,
-              sourceProviderInstanceId: providerThread.providerInstanceId,
+              sourceProviderInstanceId: recoverySourceInstanceId,
               targetProviderInstanceId: run.providerInstanceId,
               targetRunId: run.id,
               status: "resolved_portable",
@@ -1870,15 +1917,36 @@ export const layer: Layer.Layer<
               message: startFailureMessage(forked.failure),
               class: "provider_error",
             }).message;
-            sourceProjection = {
-              ...sourceProjection,
-              ...(yield* projectionStore.getThreadRecords(nativeForkTransfer.sourceThreadId, [
-                "runs",
-                "attempts",
-              ])),
-            };
+            if (automaticContext) {
+              sourceProjection = {
+                ...sourceProjection,
+                ...(yield* projectionStore.getThreadRecords(nativeForkTransfer.sourceThreadId, [
+                  "runs",
+                  "attempts",
+                ])),
+              };
+            }
           }
           const nativeForkFailed = nativeForkFailure !== undefined;
+          if (!automaticContext) {
+            const freshThread = yield* loadFromProvider(
+              session.ensureThread({
+                threadId: projection.thread.id,
+                title: projection.thread.title,
+                modelSelection: run.modelSelection,
+                runtimePolicy: resolvedRuntimePolicy,
+                providerSessionId,
+                existingProviderThread: {
+                  ...providerThread,
+                  nativeThreadRef: null,
+                  forkedFrom: null,
+                },
+                ...(nativeForkFailed ? { forceNewNativeThread: true } : {}),
+              }),
+            );
+            forkedWithoutHistory = freshThread !== undefined;
+            return freshThread;
+          }
           const sourceItems = yield* ContextHandoffService.readForkHistoryItems(
             projectionStore,
             sourceProjection,
@@ -2110,6 +2178,7 @@ export const layer: Layer.Layer<
               }),
         );
         if (resumed._tag === "Success") {
+          if (!automaticContext && handoffs.length === 0) return resumed.success;
           const context = handoffContextForThread(resumed.success);
           context.budget = yield* Effect.cached(context.budget);
           resumedHandoffContext = context;
@@ -2119,6 +2188,7 @@ export const layer: Layer.Layer<
             providerThread: { ...resumed.success, id: providerThread.id },
             budget: context.budget,
             deferInline: slashCommand,
+            includeThreadReadInstructions,
             alreadyDeliveredItemIds: context.deliveredItemIds,
             persist: () => Effect.void,
           }).pipe(
@@ -2128,11 +2198,13 @@ export const layer: Layer.Layer<
           if (fits) return resumed.success;
           const freshThread = { ...resumed.success, nativeThreadRef: null };
           const freshContext = handoffContextForThread(freshThread);
-          const { handoff } = yield* recoveryHandoff;
           const fitsFresh = yield* deliverContextHandoffs({
-            handoffs: withRecoveryHandoff(handoff),
+            handoffs: shouldRecoverContext
+              ? withRecoveryHandoff((yield* recoveryHandoff).handoff)
+              : handoffs,
             providerThread: freshThread,
             budget: freshContext.budget,
+            includeThreadReadInstructions,
             alreadyDeliveredItemIds: freshContext.deliveredItemIds,
             persist: () => Effect.void,
           }).pipe(
@@ -2241,6 +2313,7 @@ export const layer: Layer.Layer<
           });
           return undefined;
         }
+        if (!shouldRecoverContext) return replacement;
         const {
           handoff,
           turnItem: handoffTurnItem,
@@ -2314,7 +2387,10 @@ export const layer: Layer.Layer<
           portableForkFallback === undefined
             ? providerThread.handoffIds
             : [...providerThread.handoffIds, portableForkFallback.id],
-        forkedFrom: portableForkFallback === undefined ? providerThread.forkedFrom : null,
+        forkedFrom:
+          portableForkFallback === undefined && !forkedWithoutHistory
+            ? providerThread.forkedFrom
+            : null,
         status: "active",
         createdAt: providerThread.createdAt,
         updatedAt: now,
@@ -2380,14 +2456,16 @@ export const layer: Layer.Layer<
                   ...nativeForkTransfer,
                   targetProviderInstanceId: run.providerInstanceId,
                   targetRunId: run.id,
-                  status: "consumed" as const,
-                  resolution: {
-                    strategy: "native_fork" as const,
-                    providerThreadRef: runningProviderThread.nativeThreadRef,
-                  },
+                  status: forkedWithoutHistory ? ("superseded" as const) : ("consumed" as const),
+                  resolution: forkedWithoutHistory
+                    ? null
+                    : {
+                        strategy: "native_fork" as const,
+                        providerThreadRef: runningProviderThread.nativeThreadRef,
+                      },
                   error: null,
                   updatedAt: now,
-                  consumedAt: now,
+                  consumedAt: forkedWithoutHistory ? null : now,
                 },
               },
             ]),
@@ -2489,6 +2567,7 @@ export const layer: Layer.Layer<
           const delivery = yield* deliverContextHandoffs({
             handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
             deferInline: compact || slashCommand,
+            includeThreadReadInstructions,
             providerThread: targetThread,
             budget: deliveryTarget.budget,
             alreadyDeliveredItemIds: deliveryTarget.deliveredItemIds,
@@ -2672,17 +2751,19 @@ export const layer: Layer.Layer<
             contextUsage: freshContext.handoffUsage,
             updatedAt: yield* DateTime.now,
           };
-          const { handoff, turnItem, events: recoveryEventList } = yield* recoveryRecords();
+          const recovery = shouldRecoverContext ? yield* recoveryRecords() : undefined;
           const recoveryWrite = yield* eventSink.writeIfRunCurrent({
             threadId: projection.thread.id,
             runId: run.id,
             activeAttemptId: attempt.id,
             expectedStatus: "running",
             events: [
-              ...recoveryEventList,
+              ...(recovery?.events ?? []),
               ...(yield* Effect.forEach(
                 [
-                  { type: "turn-item.updated" as const, payload: turnItem },
+                  ...(recovery === undefined
+                    ? []
+                    : [{ type: "turn-item.updated" as const, payload: recovery.turnItem }]),
                   { type: "provider-thread.updated" as const, payload: recoveredThread },
                   {
                     type: "run-attempt.updated" as const,
@@ -2711,7 +2792,7 @@ export const layer: Layer.Layer<
           });
           if (!recoveryWrite.committed) return undefined;
           resumeFellBack = true;
-          effectiveHandoffs = withRecoveryHandoff(handoff);
+          if (recovery !== undefined) effectiveHandoffs = withRecoveryHandoff(recovery.handoff);
           deliveryTarget = {
             providerThread: recoveredThread,
             budget: freshContext.budget,

@@ -29,6 +29,19 @@ import * as PortScanner from "./PortScanner.ts";
 
 vi.mock("@t3tools/provider-core/server/processGroup", { spy: true });
 
+effectIt.effect("lists manually configured loopback URLs without probing", () =>
+  Effect.gen(function* () {
+    const scanner = yield* PortScanner.PortDiscovery;
+    const url = "http://localhost:3456/docs";
+    const servers = yield* scanner.scan([url, "https://remote.example/docs"]);
+    expect(servers).toMatchObject([{ url, pid: null, processName: null }]);
+    expect(scanner.configuredUrlProbing).toBeUndefined();
+    expect(yield* Effect.flip(scanner.stopServer({ pid: 123, port: 3456 }))).toMatchObject({
+      reason: "unsupported",
+    });
+  }).pipe(Effect.provide(PortScanner.layerConfiguredUrlsOnly)),
+);
+
 const processProbeFailure: ProcessRunner.ProcessRunner["Service"]["run"] = (input) =>
   Effect.fail(
     new ProcessRunner.ProcessSpawnError({

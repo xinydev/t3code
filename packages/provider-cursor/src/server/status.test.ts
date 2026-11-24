@@ -186,6 +186,24 @@ describe("Cursor SDK model discovery", () => {
 });
 
 describe("checkCursorProviderStatus", () => {
+  it.effect("uses configured credentials without requesting the account or catalog", () =>
+    Effect.gen(function* () {
+      const provider = yield* checkCursorProviderStatus(
+        baseCursorSettings,
+        { CURSOR_API_KEY: "test-key" },
+        "api-key",
+        false,
+      );
+      expect(provider.auth).toEqual({
+        status: "authenticated",
+        type: "api-key",
+        label: "Grok Build API key",
+      });
+    }).pipe(
+      Effect.provide(CursorSdkCatalog.layerTest(() => Effect.die("unexpected catalog request"))),
+    ),
+  );
+
   it.effect("uses the SDK catalog when CURSOR_API_KEY is configured", () =>
     Effect.gen(function* () {
       const provider = yield* checkCursorProviderStatus(

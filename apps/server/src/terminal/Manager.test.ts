@@ -246,6 +246,7 @@ const historyLogPath = (logsDir: string, threadId = "thread-1") =>
 interface CreateManagerOptions {
   shellResolver?: () => string;
   env?: NodeJS.ProcessEnv;
+  inspectSubprocesses?: boolean;
   subprocessInspector?: (terminalPid: number) => Effect.Effect<{
     readonly hasRunningSubprocess: boolean;
     readonly childCommand: string | null;
@@ -303,6 +304,9 @@ const createManager = (
           : {}),
         ...(options.shellResolver !== undefined ? { shellResolver: options.shellResolver } : {}),
         ...(options.env !== undefined ? { env: options.env } : {}),
+        ...(options.inspectSubprocesses !== undefined
+          ? { inspectSubprocesses: options.inspectSubprocesses }
+          : {}),
         ...(options.subprocessInspector !== undefined
           ? { subprocessInspector: options.subprocessInspector }
           : {}),
@@ -1242,6 +1246,25 @@ it.layer(
           true,
         ]);
       }),
+  );
+
+  it.effect("keeps the terminal usable with process inspection disabled", () =>
+    Effect.gen(function* () {
+      const inspect = vi.fn(() =>
+        Effect.succeed({ hasRunningSubprocess: false, processIds: [], childCommand: null }),
+      );
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        inspectSubprocesses: false,
+        subprocessInspector: inspect,
+      });
+      yield* manager.open(openInput());
+      yield* manager.closeIdle({ threadId: "thread-1" });
+      expect(yield* manager.hasActiveSubprocess({ threadId: "thread-1" })).toBe(false);
+      expect(inspect).not.toHaveBeenCalled();
+      expect(ptyAdapter.processes[0]?.killed).toBe(false);
+      yield* manager.close({ threadId: "thread-1" });
+      expect(ptyAdapter.processes[0]?.killed).toBe(true);
+    }),
   );
 
   it.effect("reports whether any terminal session for a thread has an active subprocess", () =>

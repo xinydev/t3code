@@ -4,6 +4,7 @@ import {
   isAttachmentOnlyBootstrapPrompt,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
+import { HOSTED_SHARING_ENABLED } from "@t3tools/shared/connectAuth";
 import {
   type ModelSelection,
   repositoryGroupingKeyOf,
@@ -35,6 +36,7 @@ export function promptLinkFor(
     readonly model: string | null;
   },
 ): string | null {
+  if (!HOSTED_SHARING_ENABLED) return null;
   const trimmed = isAttachmentOnlyBootstrapPrompt(prompt) ? "" : prompt.trim();
   if (trimmed.length > PROMPT_LINK_MAX_PROMPT_LENGTH) return null;
   if (sanitizeLinkedPrompt(trimmed).text.length === 0) return null;

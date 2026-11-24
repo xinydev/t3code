@@ -41,6 +41,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const host = yield* ProviderHost.ProviderHost;
+  const allowOptionalProviderRequests = host.allowOptionalProviderRequests !== false;
   const runtime = yield* makeCodexManagedRuntime({
     instanceId,
     enabled,
@@ -64,7 +65,6 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     Effect.map((draft) =>
       stamp({
         ...draft,
-        models: [],
         setup,
         runtimePaths,
       }),
@@ -124,39 +124,41 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       label: "ChatGPT",
       ...(saved.value.email?.trim() ? { email: saved.value.email.trim() } : {}),
     };
-    return yield* runtime.auth.controller.withAccess!(runtime.resolve).pipe(
-      Effect.flatMap((effective) =>
-        Effect.gen(function* () {
-          const draft = yield* checkCodexProviderStatus(
+    const readCatalog = Effect.gen(function* () {
+      const effective = allowOptionalProviderRequests ? yield* runtime.resolve : undefined;
+      const draft = effective
+        ? yield* checkCodexProviderStatus(
             effective.config,
             undefined,
             effective.environment,
             managedAuth,
-          );
-          const credentials = yield* runtime.auth.access;
-          // Another server can replace the saved profile while the native probe runs.
-          // Never send that account's token with the launch profile's catalog labels.
-          if (
-            (yield* runtime.auth.profileKey(credentials)) !== effective.revision ||
-            (yield* runtime.auth.profileKey(saved.value)) !== effective.revision
           )
-            return yield* new ProviderSetupError({
-              instanceId,
-              operation: "models",
-              detail: "The ChatGPT connection changed while checking Codex. Retry.",
-            });
-          const models = yield* chatGptModels(credentials.accessToken, draft.models).pipe(
-            Effect.provideService(HttpClient.HttpClient, http),
-          );
-          return { ...draft, models };
-        }),
-      ),
+        : { ...base, installed: true, status: "ready" as const, message: undefined };
+      const credentials = yield* runtime.auth.access;
+      const profile = yield* runtime.auth.profileKey(credentials);
+      // Another server can replace the saved profile while the native probe runs.
+      // Never send that account's token with the launch profile's catalog labels.
+      if (
+        (effective !== undefined && profile !== effective.revision) ||
+        profile !== (yield* runtime.auth.profileKey(saved.value))
+      )
+        return yield* new ProviderSetupError({
+          instanceId,
+          operation: "models",
+          detail: "The ChatGPT connection changed while checking Codex. Retry.",
+        });
+      const models = yield* chatGptModels(credentials.accessToken, draft.models).pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+      );
+      return { ...draft, models };
+    });
+    return yield* runtime.auth.controller.withAccess!(readCatalog).pipe(
       Effect.map((draft) =>
         stamp({
           ...draft,
           auth: managedAuth,
           version: draft.version ?? executable.value.version,
-          usageLimits,
+          ...(allowOptionalProviderRequests ? { usageLimits } : {}),
           models: draft.models.map((model) => ({
             ...model,
             ...(model.capabilities
@@ -201,7 +203,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
                 ? { email: current.value.email.trim() }
                 : {}),
             },
-            ...(Option.isSome(current) && current.value.scopes.includes("chatgpt.tokens.use.direct")
+            ...(allowOptionalProviderRequests &&
+            Option.isSome(current) &&
+            current.value.scopes.includes("chatgpt.tokens.use.direct")
               ? { usageLimits }
               : {}),
             message: "Could not check Codex right now. Retry, or reconnect in provider settings.",
@@ -304,7 +308,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     textGeneration,
     auth: runtime.auth.controller,
     snapshotForCwd: (cwd: string) =>
-      enabled
+      enabled && allowOptionalProviderRequests
         ? resolveRuntime.pipe(
             Effect.matchEffect({
               // Signed-out snapshots have an empty inventory; a signed-in runtime failure must fail the scan.

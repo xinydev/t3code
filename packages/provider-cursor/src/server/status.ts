@@ -254,6 +254,7 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
   cursorSettings: CursorSettings,
   environment?: NodeJS.ProcessEnv,
   authenticationType: "api-key" | "browser" = "api-key",
+  allowCatalogRequests = true,
 ): Effect.fn.Return<ServerProviderDraft, never, CursorSdkCatalog.CursorSdkCatalog> {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const fallbackModels = getCursorFallbackModels(cursorSettings);
@@ -287,6 +288,18 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
         status: "error",
         auth: { status: "unauthenticated" },
         message: "Sign in with Grok Build or add CURSOR_API_KEY in provider settings.",
+      },
+    });
+  }
+
+  if (!allowCatalogRequests) {
+    return buildCursorProviderSnapshot({
+      checkedAt,
+      cursorSettings,
+      parsed: {
+        version: null,
+        status: "ready",
+        auth: cursorSdkAuth(undefined, authenticationType),
       },
     });
   }

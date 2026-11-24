@@ -26,6 +26,7 @@ const DEFAULT_NEGATIVE_CACHE_TTL = Duration.minutes(1);
 
 export interface RepositoryIdentityResolverOptions {
   readonly cacheCapacity?: number;
+  readonly resolveSshAliases?: boolean;
   readonly refine?: (
     identity: RepositoryIdentity,
   ) => Effect.Effect<RepositoryIdentity, SourceControlProviderError>;
@@ -355,6 +356,7 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
   "RepositoryIdentityResolver.resolveFromCacheKey",
 )(function* (
   cacheKey: RepositoryIdentityCacheKey,
+  resolveSshAliases: boolean,
 ): Effect.fn.Return<RepositoryIdentity | null, never, ProcessRunner.ProcessRunner> {
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const env = gitEnv(yield* HostProcess.Platform);
@@ -388,11 +390,15 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
   const remote = pickPrimaryRemote(remotes, resolved);
   if (!remote) return null;
   const originUrl = remotes.get("origin");
-  const keyUrl = yield* sshResolvedRemoteUrl(remote.remoteUrl);
+  const keyUrl = resolveSshAliases
+    ? yield* sshResolvedRemoteUrl(remote.remoteUrl)
+    : remote.remoteUrl;
   const originKeyUrl =
     originUrl === undefined || originUrl === remote.remoteUrl
       ? keyUrl
-      : yield* sshResolvedRemoteUrl(originUrl);
+      : resolveSshAliases
+        ? yield* sshResolvedRemoteUrl(originUrl)
+        : originUrl;
   return buildRepositoryIdentity({
     ...remote,
     keyUrl,
@@ -432,7 +438,7 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
     RepositoryIdentity | null
   >(
     (cacheKey) =>
-      resolveRepositoryIdentityFromCacheKey(cacheKey).pipe(
+      resolveRepositoryIdentityFromCacheKey(cacheKey, options.resolveSshAliases !== false).pipe(
         Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
         Effect.filterOrElse(
           (identity): identity is null => identity === null,
@@ -458,3 +464,8 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
 export const layer = Layer.effect(RepositoryIdentityResolver, make()).pipe(
   Layer.provide(ProcessRunner.layer),
 );
+
+export const layerLocal = Layer.effect(
+  RepositoryIdentityResolver,
+  make({ resolveSshAliases: false }),
+).pipe(Layer.provide(ProcessRunner.layer));

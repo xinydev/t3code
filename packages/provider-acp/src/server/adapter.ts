@@ -2560,9 +2560,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-  yield* mcpSessions.recoversToolResultImages(options.instanceId);
   const { flavor, selfInvocation: self } = options;
-  const callLauncher = yield* writeAcpMcpCallLauncher(host.paths.stateDir);
+  const driver = flavor.driver;
+  const t3IntegrationsEnabled = host.t3ProviderIntegrationsEnabled?.(driver) !== false;
+  if (t3IntegrationsEnabled) yield* mcpSessions.recoversToolResultImages(options.instanceId);
+  const callLauncher = t3IntegrationsEnabled
+    ? yield* writeAcpMcpCallLauncher(host.paths.stateDir)
+    : undefined;
   const resolveExecutable = yield* SpawnExecutableResolution;
   const hostPlatform = yield* HostProcess.Platform;
   const hostEnvironment = yield* HostProcess.Environment;
@@ -2586,24 +2590,24 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         }),
     ).pipe(Effect.map((pairs) => new Map(pairs)));
+  const readMcpSession = (threadId: ThreadId | null) =>
+    threadId === null || !t3IntegrationsEnabled ? Effect.undefined : mcpSessions.read(threadId);
   const readMcpContext = (threadId: ThreadId | null) =>
-    threadId === null
-      ? Effect.succeed(
-          acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
-        )
-      : Effect.gen(function* () {
-          const session = yield* mcpSessions.read(threadId);
-          const commands = yield* resolveCommands(session);
-          return acpMcpContext(
-            session,
-            self,
-            flavor.mcpOverHttp,
-            flavor.deferMcpTools,
-            callLauncher,
-            (server, command) => commands.get(server) ?? command,
-          );
-        });
-  const driver = flavor.driver;
+    Effect.gen(function* () {
+      const session = yield* readMcpSession(threadId);
+      const commands = session === undefined ? undefined : yield* resolveCommands(session);
+      const context = acpMcpContext(
+        session,
+        self,
+        flavor.mcpOverHttp,
+        flavor.deferMcpTools,
+        callLauncher,
+        (server, command) => commands?.get(server) ?? command,
+      );
+      return !t3IntegrationsEnabled && threadId !== null
+        ? { ...context, processEnvironment: { T3CODE_THREAD_ID: threadId } }
+        : context;
+    });
   const continuationRequests = options.continuationRequests;
 
   const readCapabilities = Effect.gen(function* () {
@@ -10385,7 +10389,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           sessionId: string,
         ) {
-          const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const mcpSession = yield* readMcpSession(turnInput.threadId);
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
@@ -10394,7 +10398,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ...(toolExposure === undefined ? {} : { toolExposure }),
           } satisfies T3AcpInstructionState;
           const userText =
-            flavor.rewriteUserText === undefined
+            !t3IntegrationsEnabled || flavor.rewriteUserText === undefined
               ? turnInput.message.text
               : yield* flavor
                   .rewriteUserText(turnInput.message.text, turnInput)
@@ -10425,25 +10429,32 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             deliveredContext,
             isNativeSlashCommand,
           );
-          const text = t3AcpPromptWithInstructions({
-            prompt: messageText,
-            state: instructionState,
-            ...(previousInstructionState === undefined || compactionMarker !== undefined
-              ? {}
-              : { previousState: previousInstructionState }),
-          });
+          const text = t3IntegrationsEnabled
+            ? t3AcpPromptWithInstructions({
+                prompt: messageText,
+                state: instructionState,
+                ...(previousInstructionState === undefined || compactionMarker !== undefined
+                  ? {}
+                  : { previousState: previousInstructionState }),
+              })
+            : messageText;
           const sessionSetup = yield* Ref.get(activeSessionSetup);
-          const runtimeInstructions = buildRuntimeInstructions({
-            agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
-            harness: flavor.runtimeHarness ?? driver,
-            model: turnInput.modelSelection.model,
-            runtimePolicy: turnInput.runtimePolicy,
-            pullRequestLinking:
-              sessionSetup === null ||
-              flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
-          });
+          const runtimeInstructions = t3IntegrationsEnabled
+            ? buildRuntimeInstructions({
+                agentFeedback: instructionState.hasT3Mcp
+                  ? (turnInput.agentFeedback ?? "off")
+                  : "off",
+                harness: flavor.runtimeHarness ?? driver,
+                model: turnInput.modelSelection.model,
+                runtimePolicy: turnInput.runtimePolicy,
+                pullRequestLinking:
+                  sessionSetup === null ||
+                  flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
+              })
+            : undefined;
           // The agent keeps its own history, so resend only after compaction or when the text changes.
           const sendRuntimeInstructions =
+            runtimeInstructions !== undefined &&
             !isNativeSlashCommand &&
             (compactionMarker !== undefined ||
               (yield* Ref.get(promptRuntimeInstructions)).get(sessionId) !== runtimeInstructions);

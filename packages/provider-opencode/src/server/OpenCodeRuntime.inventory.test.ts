@@ -12,7 +12,7 @@ import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
 
 const layerTest = OpenCodeRuntime.layer.pipe(
-  Layer.provide(OpenCodeServerLedger.layerTest),
+  Layer.provide(OpenCodeServerLedger.layerDisabled),
   Layer.provideMerge(NodeServices.layer),
 );
 

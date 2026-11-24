@@ -9,6 +9,28 @@ import {
   resolveCodexLaunchArgs,
 } from "./codexLaunchArgs.ts";
 
+const reportingOverrides = [
+  "-c",
+  "analytics.enabled=false",
+  "-c",
+  "feedback.enabled=false",
+  "-c",
+  'otel.exporter="none"',
+  "-c",
+  'otel.trace_exporter="none"',
+  "-c",
+  'otel.metrics_exporter="none"',
+];
+const appServerOverrides = [
+  ...reportingOverrides,
+  "-c",
+  "features.apps=false",
+  "-c",
+  "features.connectors=false",
+  "-c",
+  "features.plugins=false",
+];
+
 describe("codexAppServerArgs", () => {
   it.each([
     {
@@ -42,25 +64,44 @@ describe("codexAppServerArgs", () => {
       "-c",
       "thread_unload_delay_secs=0",
       ...row.expected,
+      ...appServerOverrides,
     ]);
   });
 
   it.each(["0.153.0", null])(
-    "keeps strict config on Codex %s without adding an unknown key",
+    "keeps strict config on Codex %s without overriding the unload delay",
     (version) => {
       NodeAssert.deepStrictEqual(codexAppServerArgs("--strict-config", version), [
         "app-server",
         "--strict-config",
+        ...appServerOverrides,
       ]);
     },
   );
+
+  it("forces analytics and plugins off before the option terminator", () => {
+    NodeAssert.deepStrictEqual(
+      codexAppServerArgs(
+        "--analytics-default-enabled --enable plugins -c analytics.enabled=true --",
+      ),
+      [
+        "app-server",
+        "-c",
+        "thread_unload_delay_secs=0",
+        "-c",
+        "analytics.enabled=true",
+        ...appServerOverrides,
+        "--",
+      ],
+    );
+  });
 });
 
 describe("codexExecLaunchArgs", () => {
   it("keeps shared codex flags and omits app-server-only flags", () => {
     NodeAssert.deepStrictEqual(
       codexExecLaunchArgs('--strict-config --enable foo --listen off --config model="gpt 5"'),
-      ["--strict-config", "--enable", "foo", "--config", "model=gpt 5"],
+      ["--strict-config", "--enable", "foo", "--config", "model=gpt 5", ...reportingOverrides],
     );
   });
 
@@ -72,6 +113,7 @@ describe("codexExecLaunchArgs", () => {
       "foo",
       "--disable",
       "hooks",
+      ...reportingOverrides,
     ]);
     NodeAssert.deepStrictEqual(codexMcpListLaunchArgs(launchArgs), [
       "--enable",
@@ -84,12 +126,14 @@ describe("codexExecLaunchArgs", () => {
       "foo",
       "--disable",
       "hooks",
+      ...reportingOverrides,
     ]);
   });
 
   it("does not pair value-taking flags with adjacent flags", () => {
     NodeAssert.deepStrictEqual(codexExecLaunchArgs("--config --strict-config --enable --disable"), [
       "--strict-config",
+      ...reportingOverrides,
     ]);
   });
 });
@@ -109,6 +153,7 @@ describe.each(["", "="])("codex exec and mcp list launch args with -p%swork", (s
       "-c=model_provider=ollama",
       "--enable",
       "foo",
+      ...reportingOverrides,
     ]);
   });
 
@@ -120,6 +165,7 @@ describe.each(["", "="])("codex exec and mcp list launch args with -p%swork", (s
       "-c=model_provider=ollama",
       "--enable",
       "foo",
+      ...reportingOverrides,
     ]);
   });
 });

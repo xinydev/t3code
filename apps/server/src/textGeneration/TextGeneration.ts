@@ -16,6 +16,7 @@ import { TextGenerationError } from "@t3tools/contracts";
 
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { AutomaticProviderContext } from "../provider/t3ProviderIntegrations.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
@@ -72,6 +73,7 @@ const INVESTIGATING_DRIVERS = new Set(["codex", "claudeAgent"]);
 
 /** @public */
 export const make = Effect.gen(function* () {
+  const automaticContext = yield* AutomaticProviderContext;
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const sourceControl = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -86,6 +88,12 @@ export const make = Effect.gen(function* () {
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
   ) {
+    if (!automaticContext) {
+      return yield* new TextGenerationError({
+        operation,
+        detail: "Provider-generated text is disabled in this build.",
+      });
+    }
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     // A review guide reaches a text generator only through a fallback; it needs an agent instead.
     const textGeneratorId = selection.instanceId;
@@ -244,5 +252,5 @@ export const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(TextGeneration, make).pipe(
-  Layer.provideMerge(TextGenerators.layer),
+  Layer.provideMerge(TextGenerators.layerDisabled),
 );

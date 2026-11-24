@@ -42,7 +42,7 @@ import {
   type ServerSettings as ContractServerSettings,
 } from "@t3tools/contracts";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { ChildProcessSpawner } from "effect/process";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { WindowsShellEnvironment } from "@t3tools/shared/shell";
 import { deepMerge } from "@t3tools/shared/Struct";
@@ -642,11 +642,6 @@ it.layer(
             description: "Set a goal Codex keeps working toward until it is done",
             input: { hint: "Objective, or pause, resume, clear" },
           },
-          {
-            name: "feedback",
-            description: "Send this thread and Codex logs to OpenAI",
-            input: { hint: "Describe the issue (optional)" },
-          },
         ]);
       }),
     );
@@ -935,11 +930,24 @@ it.layer(
       }),
     );
 
-    it.effect("shows Codex usage that answers after three seconds inside the probe budget", () =>
+    const checkCodexProbe = (mode: "models only" | "models with slow usage" | "obsolete CLI") =>
       Effect.gen(function* () {
+        const modelsOnly = mode !== "models with slow usage";
         const usageRequested = yield* Deferred.make<void>();
-        const spawner = ChildProcessSpawner.make(() =>
+        const commands: string[] = [];
+        const methods: string[] = [];
+        const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
+            if (ChildProcess.isStandardCommand(command)) {
+              commands.push(command.command);
+              if (command.args.includes("--version")) {
+                return mockHandle({
+                  stdout: mode === "obsolete CLI" ? "0.1.4161006" : "codex-cli 0.167.0",
+                  stderr: "",
+                  code: 0,
+                });
+              }
+            }
             const scope = yield* Effect.scope;
             const output = yield* Queue.unbounded<Uint8Array>();
             const send = (message: unknown) =>
@@ -957,11 +965,26 @@ it.layer(
               },
               "config/read": { config: {}, origins: {} },
               "skills/list": { data: [] },
-              "model/list": { data: [] },
+              "model/list": {
+                data: [
+                  {
+                    id: "gpt-live-codex",
+                    model: "gpt-live-codex",
+                    displayName: "GPT Live Codex",
+                    description: "",
+                    hidden: false,
+                    isDefault: true,
+                    defaultReasoningEffort: "high",
+                    supportedReasoningEfforts: [],
+                  },
+                ],
+              },
             };
             const answer = (line: string) => {
               const { id, method } = JSON.parse(line) as { id?: number; method?: string };
-              if (id === undefined || method === undefined) return Effect.void;
+              if (method === undefined) return Effect.void;
+              methods.push(method);
+              if (id === undefined) return Effect.void;
               if (method !== "account/rateLimits/read") {
                 return send({ id, result: results[method] ?? {} });
               }
@@ -1001,18 +1024,50 @@ it.layer(
             });
           }),
         );
-        const fiber = yield* checkCodexProviderStatus(defaultCodexSettings).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.forkChild,
-        );
+        const check = checkCodexProviderStatus(
+          defaultCodexSettings,
+          undefined,
+          undefined,
+          undefined,
+          !modelsOnly,
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+        if (mode === "obsolete CLI") {
+          const status = yield* check;
+          assert.strictEqual(status.version, "0.1.4161006");
+          assert.deepStrictEqual(status.models, []);
+          assert.deepStrictEqual(methods, []);
+          assert.lengthOf(commands, 1);
+          return;
+        }
+        if (modelsOnly) {
+          const status = yield* check;
+          assert.deepStrictEqual(
+            status.models.map((model) => model.slug),
+            ["gpt-live-codex"],
+          );
+          assert.deepStrictEqual(status.auth, { status: "unknown" });
+          assert.isUndefined(status.usageLimits);
+          assert.deepStrictEqual(methods, ["initialize", "initialized", "model/list"]);
+          assert.lengthOf(commands, 2);
+          return;
+        }
+        const fiber = yield* check.pipe(Effect.forkChild);
         yield* Deferred.await(usageRequested);
         yield* TestClock.adjust("25 seconds");
         const status = yield* Fiber.join(fiber);
 
+        assert.deepStrictEqual(
+          status.models.map((model) => model.slug),
+          ["gpt-live-codex"],
+        );
         assert.strictEqual(status.auth.status, "authenticated");
         assert.isUndefined(status.usageLimits?.unavailable);
         assert.strictEqual(status.usageLimits?.windows[0]?.usedPercent, 42);
-      }),
+      });
+
+    it.effect.each(["models only", "models with slow usage", "obsolete CLI"] as const)(
+      "checks Codex with %s within the probe budget",
+      checkCodexProbe,
     );
 
     it.effect("does not run --version when the Codex executable cannot start", () =>
@@ -4498,7 +4553,7 @@ it.layer(
           Layer.provideMerge(ModelManifest.layerTest),
           Layer.provideMerge(ResetCreditCoordinator.layerTest),
           Layer.provideMerge(
-            OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
+            OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerDisabled)),
           ),
           Layer.updateService(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
             ChildProcessSpawner.make((command) => {
@@ -4625,7 +4680,7 @@ it.layer(
           Layer.provideMerge(ModelManifest.layerTest),
           Layer.provideMerge(ResetCreditCoordinator.layerTest),
           Layer.provideMerge(
-            OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
+            OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerDisabled)),
           ),
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
@@ -4729,7 +4784,7 @@ it.layer(
         Layer.mergeAll(
           AntigravityInstallation.AntigravityInstallation.layer,
           ServerSecretStore.layer,
-          OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
+          OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerDisabled)),
         ).pipe(
           Layer.provideMerge(
             Layer.succeed(ServerSettingsModule.ServerSettingsService, serverSettings),

@@ -359,6 +359,7 @@ const probeKiroAgents = Effect.fn("KiroProvider.probeKiroAgents")(function* (
 export const checkKiroProviderStatus = Effect.fn("checkKiroProviderStatus")(function* (
   settings: KiroSettings,
   environment: NodeJS.ProcessEnv,
+  discoverAccount = true,
 ): Effect.fn.Return<
   ServerProviderDraft,
   never,
@@ -403,6 +404,15 @@ export const checkKiroProviderStatus = Effect.fn("checkKiroProviderStatus")(func
       status: "error",
       auth: { status: "unknown" },
       message: "Kiro CLI is installed but failed to run.",
+    });
+  }
+
+  if (!discoverAccount) {
+    return snapshot(settings, checkedAt, {
+      installed: true,
+      version,
+      status: "ready",
+      auth: { status: "unknown" },
     });
   }
 

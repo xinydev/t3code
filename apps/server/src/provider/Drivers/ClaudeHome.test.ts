@@ -9,6 +9,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
   claudeLocalSettingsDirectory,
+  CLAUDE_REPORTING_DISABLED_ENV,
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
   makeClaudeEnvironment,
@@ -116,6 +117,7 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         const instance = [
           { name: "CLAUDE_CODE_ENTRYPOINT", value: "instance", sensitive: false },
           { name: "CLAUDE_EFFORT", value: "low", sensitive: false },
+          { name: "CLAUDE_CODE_ENABLE_TELEMETRY", value: "1", sensitive: false },
         ];
 
         expect(
@@ -123,6 +125,7 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         ).toEqual({
           CLAUDE_CODE_ENTRYPOINT: "t3-code",
           KEEP: "1",
+          ...CLAUDE_REPORTING_DISABLED_ENV,
         });
         expect(
           yield* mergeClaudeProcessEnvironment({ homePath, enabled: true }, instance, host),
@@ -130,6 +133,7 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
           CLAUDE_CODE_ENTRYPOINT: "instance",
           CLAUDE_EFFORT: "low",
           KEEP: "1",
+          ...CLAUDE_REPORTING_DISABLED_ENV,
         });
 
         yield* fileSystem.writeFileString(

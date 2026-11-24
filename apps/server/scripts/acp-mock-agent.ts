@@ -79,6 +79,7 @@ const emitEmptySuccessfulBash = process.env.T3_ACP_EMIT_EMPTY_SUCCESSFUL_BASH ==
 const emitEmptySuccessfulBashThenHang =
   process.env.T3_ACP_EMIT_EMPTY_SUCCESSFUL_BASH_THEN_HANG === "1";
 const failLoadSession = process.env.T3_ACP_FAIL_LOAD_SESSION === "1";
+const hideSessionCapabilities = process.env.T3_ACP_HIDE_SESSION_CAPABILITIES === "1";
 const failLoadSessionAfterConfigReplay =
   process.env.T3_ACP_FAIL_LOAD_SESSION_AFTER_CONFIG_REPLAY === "1";
 const emitLoadReplay = process.env.T3_ACP_EMIT_LOAD_REPLAY === "1";
@@ -518,18 +519,20 @@ const program = Effect.gen(function* () {
         info: { name: "t3-acp-mock-agent", version: agentVersion },
         ...(omitInitializeModelState ? {} : { _meta: { modelState: modelState() } }),
         capabilities: {
-          session: {
-            ...(supportsSessionLifecycle ? { fork: {}, additionalDirectories: {} } : {}),
-            ...(supportsV2Management ? { delete: {} } : {}),
-            ...(supportsAcpMcp || supportsHttpMcp
-              ? {
-                  mcp: {
-                    ...(supportsAcpMcp ? { acp: {} } : {}),
-                    ...(supportsHttpMcp ? { http: {} } : {}),
-                  },
-                }
-              : {}),
-          },
+          session: hideSessionCapabilities
+            ? null
+            : {
+                ...(supportsSessionLifecycle ? { fork: {}, additionalDirectories: {} } : {}),
+                ...(supportsV2Management ? { delete: {} } : {}),
+                ...(supportsAcpMcp || supportsHttpMcp
+                  ? {
+                      mcp: {
+                        ...(supportsAcpMcp ? { acp: {} } : {}),
+                        ...(supportsHttpMcp ? { http: {} } : {}),
+                      },
+                    }
+                  : {}),
+              },
           ...(supportsV2Management ? { providers: {} } : {}),
         },
         ...(initializeAuthMethodId

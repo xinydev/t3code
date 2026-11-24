@@ -111,7 +111,7 @@ describe("OpenCode2Server error details", () => {
       Effect.provide(
         Layer.mergeAll(
           OpenCode2Client.layer.pipe(Layer.provide(httpClient)),
-          OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
+          OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerDisabled)),
         ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
       ),
     );
@@ -185,7 +185,7 @@ describe("OpenCode2Server external server", () => {
         Effect.provide(
           Layer.mergeAll(
             OpenCode2Client.layer.pipe(Layer.provide(layerService)),
-            OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
+            OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerDisabled)),
           ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
         ),
       );
@@ -262,7 +262,7 @@ describe("OpenCode2Server spawned server", () => {
       Effect.provide(
         Layer.mergeAll(
           OpenCode2Client.layer,
-          OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
+          OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerDisabled)),
         ).pipe(
           Layer.provideMerge(
             Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),

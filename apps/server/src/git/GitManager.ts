@@ -92,6 +92,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { createdPullRequestKey } from "./linkCreatedPullRequest.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { AutomaticProviderContext } from "../provider/t3ProviderIntegrations.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -879,7 +880,10 @@ function toPullRequestHeadRemoteInfo(pr: {
   };
 }
 
-export const make = Effect.gen(function* () {
+const makeWithStatusPullRequests = Effect.fnUntraced(function* (
+  includeStatusPullRequests: boolean,
+) {
+  const automaticContext = yield* AutomaticProviderContext;
   const gitCore = yield* GitVcsDriver.GitVcsDriver;
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const textGeneration = yield* TextGeneration.TextGeneration;
@@ -938,7 +942,7 @@ export const make = Effect.gen(function* () {
   });
   const readThreadContext = Effect.fnUntraced(
     function* (threadId: ThreadId | undefined) {
-      if (threadId === undefined) return NO_THREAD_CONTEXT;
+      if (!automaticContext || threadId === undefined) return NO_THREAD_CONTEXT;
       const { thread, runs, visibleTurnItems } = yield* threads.getThreadProjection(threadId);
       const selected = selectHistory({
         messages: visibleTurnItems.flatMap(
@@ -1163,6 +1167,7 @@ export const make = Effect.gen(function* () {
             : {},
         );
       case "repo_conventions": {
+        if (!automaticContext) return repositoryConventionsTextGenerationPolicy;
         const subjects = yield* readRecentCommitSubjects(cwd);
         const agentInstructions = yield* readRepositoryInstructions(cwd, "AGENTS.md");
         const isClaudeWriter =
@@ -1826,7 +1831,7 @@ export const make = Effect.gen(function* () {
     }
 
     const { pr, headSha } =
-      details.branch !== null && details.hasPrimaryRemote
+      includeStatusPullRequests && details.branch !== null && details.hasPrimaryRemote
         ? yield* lookupStatusPr(
             cwd,
             {
@@ -2673,7 +2678,7 @@ export const make = Effect.gen(function* () {
     }) {
       const customCommit = parseCustomCommitMessage(input.commitMessage ?? "");
       const context = yield* gitCore.prepareCommitContext(input.cwd, input.filePaths, {
-        includePatch: customCommit === null,
+        includePatch: automaticContext && customCommit === null,
       });
       if (!context) {
         return null;
@@ -4659,4 +4664,9 @@ export const make = Effect.gen(function* () {
   });
 });
 
+export const make = makeWithStatusPullRequests(true);
 export const layer = Layer.effect(GitManager, make);
+export const layerWithoutStatusPullRequests = Layer.effect(
+  GitManager,
+  makeWithStatusPullRequests(false),
+);

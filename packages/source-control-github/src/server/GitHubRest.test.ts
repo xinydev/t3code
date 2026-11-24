@@ -394,6 +394,7 @@ describe("GitHubRest", () => {
   it.effect.each(["", "unavailable"])(
     "keeps the existing HTTP client when gh's socket is %s",
     (config) => {
+      let socketChecks = 0;
       const requests: Array<HttpClientRequest.HttpClientRequest> = [];
       const fallback = Layer.succeed(
         HttpClient.HttpClient,
@@ -406,8 +407,9 @@ describe("GitHubRest", () => {
       );
       const host = TestSourceControlHost.layer({
         process: {
-          run: () =>
-            config === ""
+          run: () => {
+            socketChecks++;
+            return config === ""
               ? Effect.succeed(TestSourceControlHost.processOutput("\n"))
               : Effect.fail(
                   new VcsProcessTimeoutError({
@@ -416,17 +418,20 @@ describe("GitHubRest", () => {
                     cwd: "/",
                     timeoutMs: 10_000,
                   }),
-                ),
+                );
+          },
         },
       });
       return Effect.gen(function* () {
         const api = yield* HttpClient.HttpClient;
+        expect(socketChecks).toBe(0);
         const answer = yield* api.execute(
           HttpClientRequest.get("https://api.github.com/user").pipe(
             HttpClientRequest.bearerToken("first"),
           ),
         );
         expect(yield* answer.json).toEqual({ login: "direct-user" });
+        expect(socketChecks).toBe(1);
         expect(requests).toHaveLength(1);
         expect(requests[0]).toMatchObject({
           url: "https://api.github.com/user",

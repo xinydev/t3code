@@ -1003,6 +1003,7 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
   >,
   environment?: NodeJS.ProcessEnv,
   compatibility: ProviderCompatibilityLookup = noCompatibilityPolicy,
+  discoverInventory = true,
 ): Effect.fn.Return<
   ServerProviderDraft,
   never,
@@ -1074,7 +1075,7 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
     return fallback(Cause.squash(probedExit.cause));
   }
   const probed = probedExit.value;
-  if (probed.generation === "v2") {
+  if (discoverInventory && probed.generation === "v2") {
     return yield* checkOpenCode2(openCodeSettings, probed.version, checkedAt, loadOpenCode2Models);
   }
   const refuseBroken = Effect.fnUntraced(function* (detected: string) {
@@ -1103,6 +1104,23 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
   if (refused !== undefined) return refused;
 
   const installedVersion = isExternalServer ? {} : { installedVersion: probed.version };
+  if (!discoverInventory) {
+    return {
+      ...buildServerProvider({
+        presentation: OPENCODE_PRESENTATION,
+        enabled: true,
+        checkedAt,
+        models: providerModelsFromSettings([], customModels, DEFAULT_OPENCODE_MODEL_CAPABILITIES),
+        probe: {
+          installed: true,
+          version: probed.version,
+          status: "ready",
+          auth: { status: "unknown" },
+        },
+      }),
+      ...installedVersion,
+    };
+  }
   let version = probed.version;
   const loadInventory = Effect.fnUntraced(function* (server: {
     readonly url: string;

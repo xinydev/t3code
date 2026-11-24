@@ -232,9 +232,11 @@ export const CursorDriver: ProviderDriver<
             CURSOR_API_KEY: apiKey,
           },
           auth.usesApiKey ? "api-key" : "browser",
+          host.allowOptionalProviderRequests !== false,
         ).pipe(
           Effect.filterOrElse(
             (snapshot) =>
+              host.allowOptionalProviderRequests === false ||
               !(
                 effectiveConfig.enabled &&
                 snapshot.installed &&
@@ -303,7 +305,7 @@ export const CursorDriver: ProviderDriver<
       initialSnapshot: (settings) =>
         buildInitialCursorProviderSnapshot(settings.provider).pipe(Effect.map(stampSnapshot)),
       checkProvider,
-      checkUsageLimits,
+      ...(host.allowOptionalProviderRequests === false ? {} : { checkUsageLimits }),
       retryCheckSoon: (provider) =>
         provider.enabled &&
         provider.status === "error" &&

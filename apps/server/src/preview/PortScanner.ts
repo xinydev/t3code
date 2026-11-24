@@ -33,6 +33,7 @@ import * as ProcessRunner from "../processRunner.ts";
 export class PortDiscovery extends Context.Service<
   PortDiscovery,
   {
+    readonly configuredUrlProbing?: true;
     readonly scan: (
       configuredUrls?: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyArray<DiscoveredLocalServer>>;
@@ -1323,6 +1324,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     signalUntilStopped(input).pipe(Effect.andThen(pollIfRetained));
 
   return PortDiscovery.of({
+    configuredUrlProbing: true,
     scan: scanOnce,
     subscribe,
     retain,
@@ -1335,6 +1337,35 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
 }).pipe(Effect.withSpan("PortDiscovery.make"));
 
 export const layer = Layer.effect(PortDiscovery, make);
+
+export const layerConfiguredUrlsOnly = Layer.succeed(PortDiscovery, {
+  scan: (configuredUrls = []) =>
+    Effect.sync(() => {
+      const servers = new Map<string, DiscoveredLocalServer>();
+      for (const raw of normalizeConfiguredUrls(configuredUrls)) {
+        const url = new URL(raw);
+        const port = urlPort(url);
+        const key = localServerKey(url.hostname, port);
+        if (port === 0 || servers.has(key)) continue;
+        servers.set(key, {
+          host: url.hostname,
+          port,
+          url: raw,
+          processName: null,
+          pid: null,
+          ...UNOWNED,
+        });
+      }
+      return [...servers.values()];
+    }),
+  subscribe: () => Effect.void,
+  retain: Effect.void,
+  registerTerminalProcesses: () => Effect.void,
+  unregisterTerminal: () => Effect.void,
+  trackAgent: () => () => undefined,
+  watchAgentCommandStops: () => Effect.void,
+  stopServer: () => Effect.fail(new PreviewStopLocalServerError({ reason: "unsupported" })),
+});
 
 /** A scanner that tracks nothing, for tests that build provider runners without a host. */
 export const layerTest = Layer.mock(PortDiscovery)({

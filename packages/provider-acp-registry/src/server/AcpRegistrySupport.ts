@@ -707,7 +707,8 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
   const path = yield* Path.Path;
   const httpClient = yield* HttpClient.HttpClient;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const { settings: hostSettings } = yield* ProviderHost.ProviderHost;
+  const { settings: hostSettings, allowOptionalProviderRequests } =
+    yield* ProviderHost.ProviderHost;
   const platform = yield* HostProcess.Platform;
   const architecture = yield* HostProcess.Architecture;
   const hostEnvironment = yield* HostProcess.Environment;
@@ -1189,12 +1190,18 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     }));
   });
 
-  const loadRegistry = Effect.fn("AcpRegistryCatalog.loadRegistry")(function* () {
+  const loadRegistry = Effect.fn("AcpRegistryCatalog.loadRegistry")(function* (allowFetch = true) {
     const current = (yield* Ref.get(registryState)).index;
     if (current !== undefined) return current;
 
     const cached = yield* readCachedRegistry;
-    if (Option.isNone(cached)) return (yield* refreshRegistry()).index;
+    if (Option.isNone(cached)) {
+      if (allowFetch) return (yield* refreshRegistry()).index;
+      return yield* new AcpRegistryError({
+        reason: "registry_unavailable",
+        detail: "The ACP Registry index is missing from the local cache.",
+      });
+    }
     // Publish without waiting on an in-flight refresh, while letting a completed refresh win.
     return yield* Ref.modify(registryState, (state) =>
       state.index !== undefined
@@ -2071,7 +2078,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       }
       const agentId = settings.agentId.trim();
       if (agentId.length === 0) return { status: "unconfigured" } as const;
-      const registry = yield* loadRegistry();
+      const registry = yield* loadRegistry(allowOptionalProviderRequests !== false);
       const agent = registry.agents.find((candidate) => candidate.id === agentId);
       if (agent === undefined) return { status: "not_found", agentId } as const;
       const documentationUrl = agent.website ?? agent.repository;

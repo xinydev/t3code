@@ -277,7 +277,13 @@ export const CodexDriver: ProviderDriver<
     const checkProvider = modelCatalog.refreshInBackground.pipe(
       Effect.andThen(
         Effect.zipWith(
-          checkCodexProviderStatus(effectiveConfig, undefined, processEnv),
+          checkCodexProviderStatus(
+            effectiveConfig,
+            undefined,
+            processEnv,
+            undefined,
+            host.allowOptionalProviderRequests !== false,
+          ),
           currentCatalog,
           (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
           { concurrent: true },
@@ -308,7 +314,7 @@ export const CodexDriver: ProviderDriver<
           (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
         ),
       checkProvider,
-      checkUsageLimits,
+      ...(host.allowOptionalProviderRequests === false ? {} : { checkUsageLimits }),
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(
           Effect.flatMap((maintenanceCapabilities) =>
@@ -340,7 +346,7 @@ export const CodexDriver: ProviderDriver<
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
     const snapshotForCwd = (cwd: string) =>
-      !effectiveConfig.enabled
+      !effectiveConfig.enabled || host.allowOptionalProviderRequests === false
         ? snapshot.getSnapshot
         : Effect.all([
             snapshot.getSnapshot,
@@ -417,7 +423,7 @@ export const CodexDriver: ProviderDriver<
         );
 
     // `codex login` and `codex logout` rewrite auth.json outside T3.
-    if (effectiveConfig.enabled) {
+    if (effectiveConfig.enabled && host.allowOptionalProviderRequests !== false) {
       yield* fileSystem.watch(accountKey).pipe(
         Stream.filter((event) => pathService.basename(event.path) === "auth.json"),
         Stream.debounce(Duration.millis(250)),
@@ -441,7 +447,7 @@ export const CodexDriver: ProviderDriver<
       enabled,
       snapshot,
       snapshotForCwd,
-      consumeResetCredit,
+      ...(host.allowOptionalProviderRequests === false ? {} : { consumeResetCredit }),
       orchestrationAdapter,
       textGeneration,
     } satisfies ProviderInstance;

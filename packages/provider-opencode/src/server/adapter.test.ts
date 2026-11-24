@@ -5504,7 +5504,7 @@ it.live.each([true, false])("opens an authenticated OpenCode session (external=%
           }),
         ),
       ),
-      Layer.provide(OpenCodeServerLedger.layerTest),
+      Layer.provide(OpenCodeServerLedger.layerDisabled),
       Layer.provideMerge(NodeServices.layer),
     );
     const instanceId = ProviderInstanceId.make("opencode-auth");

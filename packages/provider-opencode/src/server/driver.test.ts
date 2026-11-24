@@ -347,7 +347,7 @@ it.live("discovers models through a home-relative OpenCode wrapper", () =>
           ProviderEventLoggers.ProviderEventLoggers,
           ProviderEventLoggers.NoOpProviderEventLoggers,
         ),
-        OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
+        OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerDisabled)),
       ).pipe(
         Layer.provideMerge(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),

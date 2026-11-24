@@ -40,6 +40,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { AutomaticProviderContext } from "../../provider/t3ProviderIntegrations.ts";
 import { CommandPolicyCapabilityUnsupportedError } from "../CommandPolicy.ts";
 import {
   ClaudeAgentSdkQueryRunnerError,
@@ -64,6 +65,7 @@ import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../ProviderSessionManager.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
+  ACP_REGISTRY_MODEL_SELECTION,
   CLAUDE_MODEL_SELECTION,
   CODEX_MODEL_SELECTION,
   GROK_MODEL_SELECTION,
@@ -3145,15 +3147,16 @@ describe("orchestration v2 provider switching", () => {
         ["interrupted", true, false, true],
         ["cancelled", false, false, false],
         ["cancelled", true, true, false],
+        ["completed", false, false, false, false, true],
       ] as const
     ).map(
-      ([status, queued, returning, native, broken]) =>
+      ([status, queued, returning, native, broken, acpWithoutResume]) =>
         [
-          `${status}${broken ? " broken" : ""} context ${queued ? "through the queue" : "immediately"} to ${returning ? "a returning" : "a new"} provider via ${native ? "native history" : "text"}`,
-          { status, queued, returning, native, broken },
+          `${status}${broken ? " broken" : ""} context ${queued ? "through the queue" : "immediately"} to ${returning ? "a returning" : "a new"} provider via ${native ? "native history" : "text"}${acpWithoutResume ? " from ACP without native resume" : ""}`,
+          { status, queued, returning, native, broken, acpWithoutResume },
         ] as const,
     ),
-  )("hands off %s", ([, { status, queued, returning, native, broken }]) =>
+  )("hands off %s", ([, { status, queued, returning, native, broken, acpWithoutResume }]) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace(`handoff-${status}-${queued}-${returning}`);
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
@@ -3161,15 +3164,23 @@ describe("orchestration v2 provider switching", () => {
       const started = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
       const sourceOrdinal = returning ? 2 : 1;
-      const sourceSelection = returning ? CLAUDE_MODEL_SELECTION : CODEX_MODEL_SELECTION;
+      const firstSelection = acpWithoutResume
+        ? ACP_REGISTRY_MODEL_SELECTION
+        : CODEX_MODEL_SELECTION;
+      const sourceSelection = returning ? CLAUDE_MODEL_SELECTION : firstSelection;
       const targetSelection = returning ? CODEX_MODEL_SELECTION : CLAUDE_MODEL_SELECTION;
       const generation = yield* Ref.make(0);
       const originalPrompt = "Keep the release marker violet and preserve the existing API.";
       const partialResponse = "I checked the API and found the release configuration.";
+      const targetResponse = "The release marker is set and the tests passed.";
       const layerRegistry = ProviderAdapterRegistry.layerFromAdapters(
         (
           [
-            [CODEX_MODEL_SELECTION, CODEX_DRIVER, CodexProviderCapabilitiesV2],
+            [
+              firstSelection,
+              acpWithoutResume ? ProviderDriverKind.make("acpRegistry") : CODEX_DRIVER,
+              acpWithoutResume ? AcpProviderCapabilitiesV2 : CodexProviderCapabilitiesV2,
+            ],
             [CLAUDE_MODEL_SELECTION, CLAUDE_DRIVER, ClaudeProviderCapabilitiesV2],
           ] as const
         ).map(([modelSelection, driver, capabilities]) =>
@@ -3178,7 +3189,10 @@ describe("orchestration v2 provider switching", () => {
             driver,
             capabilities,
             modelSelection,
-            responseByRunOrdinal: { [sourceOrdinal]: partialResponse },
+            responseByRunOrdinal: {
+              [sourceOrdinal]: partialResponse,
+              [sourceOrdinal + 1]: targetResponse,
+            },
             capturedTurns,
             ...(native && modelSelection.instanceId === targetSelection.instanceId
               ? { injectedHistory }
@@ -3191,6 +3205,9 @@ describe("orchestration v2 provider switching", () => {
                         brokenRunOrdinals: new Set([sourceOrdinal]),
                         nativeThreadGeneration: generation,
                       }
+                    : {}),
+                  ...(acpWithoutResume
+                    ? { failResume: true, nativeThreadGeneration: generation }
                     : {}),
                   interruptedRunOrdinals: new Set(status === "interrupted" ? [sourceOrdinal] : []),
                   cancelledRunOrdinals: new Set(status === "cancelled" ? [sourceOrdinal] : []),
@@ -3246,7 +3263,7 @@ describe("orchestration v2 provider switching", () => {
           createdBy: "user",
           creationSource: "web",
           title: "Interrupted provider handoff",
-          modelSelection: CODEX_MODEL_SELECTION,
+          modelSelection: firstSelection,
           runtimeMode: "full-access",
           interactionMode: "default",
           branch: null,
@@ -3305,7 +3322,8 @@ describe("orchestration v2 provider switching", () => {
         yield* dispatch("back", "Finish the remaining work", sourceSelection);
         yield* waitForRun(sourceOrdinal + 2, "completed");
         const back = (yield* Ref.get(capturedTurns)).at(-1)!;
-        if (broken) {
+        assert.include(back.text, targetResponse);
+        if (broken || acpWithoutResume) {
           const source = (yield* Ref.get(capturedTurns)).find(
             (turn) => turn.modelSelection.instanceId === sourceSelection.instanceId,
           )!;
@@ -3334,6 +3352,8 @@ describe("orchestration v2 provider switching", () => {
             layerRegistry,
           ),
         ),
+        // The broken-session case also exercises generic session recovery.
+        Effect.provideService(AutomaticProviderContext, broken),
       );
     }),
   );
@@ -4584,6 +4604,7 @@ describe("orchestration v2 provider switching", () => {
             layerOutboxProvided,
           ),
         ),
+        Effect.provideService(AutomaticProviderContext, false),
       );
       const turns = yield* Ref.get(capturedTurns);
       assert.deepEqual(
@@ -4624,6 +4645,7 @@ describe("orchestration v2 provider switching", () => {
       assert.include(turns[3]?.text ?? "", "Codex current turn complete");
       assert.include(turns[3]?.text ?? "", "Codex first queued turn complete");
       assert.include(turns[3]?.text ?? "", "Codex second queued turn complete");
+      assert.notInclude(turns[3]?.text ?? "", "t3_thread_read");
     }),
   );
 

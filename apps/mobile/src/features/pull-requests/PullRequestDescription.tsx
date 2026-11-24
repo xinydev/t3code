@@ -175,14 +175,11 @@ export function PullRequestDescription(props: {
                 <PullRequestMedia
                   key={attachment.uri}
                   url={attachment.uri}
-                  kind={attachment.kind}
                   caption={attachment.caption}
-                  compact
                 />
               ) : (
                 <PullRequestImageAttachment
                   key={attachment.uri}
-                  url={attachment.uri}
                   caption={attachment.caption}
                   source={
                     gallery[

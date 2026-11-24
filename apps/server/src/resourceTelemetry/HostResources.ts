@@ -702,3 +702,15 @@ const make = Effect.fn("makeHostResources")(function* () {
 });
 
 export const layer = Layer.effect(HostResources, make());
+
+export const layerDisabled = Layer.succeed(HostResources, {
+  pressure: Stream.succeed(CALM_HOST_PRESSURE),
+  readPressure: Effect.succeed(CALM_HOST_PRESSURE),
+  read: Effect.succeed({
+    sampledAt: 0,
+    cpuUtilization: null,
+    cpuCount: 0,
+    availableMemoryBytes: 0,
+    totalMemoryBytes: 0,
+  }),
+});

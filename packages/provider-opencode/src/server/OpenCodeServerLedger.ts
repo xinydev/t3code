@@ -311,7 +311,7 @@ export const layer = (input: { readonly stateDir: string }) =>
     }),
   );
 
-export const layerTest = Layer.succeed(
+export const layerDisabled = Layer.succeed(
   OpenCodeServerLedger,
   OpenCodeServerLedger.of({
     track: Effect.fn("OpenCodeServerLedger.track")(function () {

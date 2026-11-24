@@ -1000,6 +1000,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         getSnapshot,
         publishSnapshot,
       }) {
+        if (host.allowOptionalProviderRequests === false) return;
         let targetSnapshot = snapshot;
         if (!targetSnapshot.installed) {
           if (!hasRegistryAgent) return;

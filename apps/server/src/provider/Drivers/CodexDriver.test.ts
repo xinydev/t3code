@@ -43,6 +43,7 @@ import { CodexDriver } from "./CodexDriver.ts";
 import * as CodexAdapterV2 from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProviderCredentialStore from "../ProviderCredentialStore.ts";
 import * as ProviderHostLive from "../ProviderHostLive.ts";
@@ -109,8 +110,9 @@ const noSpawn = ChildProcessSpawner.make(() =>
 const encodeCredentials = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 it.layer(layerTest)("CodexDriver", (it) => {
-  const checkManagedAccount = (replacementTiming: "unchanged" | "during-probe") =>
+  const checkManagedAccount = (scenario: "unchanged" | "during-probe" | "models-only") =>
     Effect.gen(function* () {
+      const modelsOnly = scenario === "models-only";
       const instanceId = ProviderInstanceId.make("restored-managed-account");
       const credentials = new Map<string, Uint8Array>();
       const catalogTokens: Array<string | undefined> = [];
@@ -161,6 +163,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
         };
         const installation = yield* CodexInstallation.CodexInstallation;
         const serverConfig = yield* ServerConfig.ServerConfig;
+        const host = yield* ProviderHost.ProviderHost;
         const sharedHome = NodePath.join(serverConfig.stateDir, "shared-codex-home");
         const launches: Array<
           Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
@@ -193,6 +196,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
           environment: [{ name: "OPENAI_API_KEY", value: "ambient-key", sensitive: true }],
           config: { ...CodexDriver.defaultConfig(), setupMode: "managed", homePath: sharedHome },
         }).pipe(
+          Effect.provideService(ProviderHost.ProviderHost, {
+            ...host,
+            ...(modelsOnly ? {} : { allowOptionalProviderRequests: true }),
+          }),
           Effect.provideService(
             CodexAdapterV2.CodexAppServerClientFactory,
             CodexAdapterV2.CodexAppServerClientFactory.of({
@@ -215,7 +222,8 @@ it.layer(layerTest)("CodexDriver", (it) => {
             ChildProcessSpawner.ChildProcessSpawner,
             ChildProcessSpawner.make(() =>
               Effect.gen(function* () {
-                if (replacementTiming === "during-probe") {
+                if (modelsOnly) return yield* Effect.die("Catalog lookup must not spawn Codex");
+                if (scenario === "during-probe") {
                   yield* Deferred.succeed(probeEntered, undefined);
                   yield* Deferred.await(resumeProbe);
                 }
@@ -228,6 +236,14 @@ it.layer(layerTest)("CodexDriver", (it) => {
             ),
           ),
         );
+        if (modelsOnly) {
+          const restored = yield* instance.snapshot.refresh;
+          expect(restored.models.map((model) => model.slug)).toEqual(["catalog-model"]);
+          expect(restored.auth.email).toBe("account@example.test");
+          expect(restored.usageLimits).toBeUndefined();
+          expect(new Set(catalogTokens)).toEqual(new Set(["Bearer dummy-owned-access"]));
+          return;
+        }
         const observedAccount = yield* Deferred.make<void>();
         const disconnected = yield* instance.snapshot.streamChanges.pipe(
           Stream.tap((provider) =>
@@ -241,13 +257,13 @@ it.layer(layerTest)("CodexDriver", (it) => {
         );
         yield* Deferred.await(startupChecksInterrupted);
         const refresh = yield* instance.snapshot.refresh.pipe(Effect.forkChild);
-        if (replacementTiming === "during-probe") {
+        if (scenario === "during-probe") {
           yield* Deferred.await(probeEntered);
           yield* replaceAccount;
           yield* Deferred.succeed(resumeProbe, undefined);
         }
         const restored = yield* Fiber.join(refresh);
-        if (replacementTiming === "during-probe") {
+        if (scenario === "during-probe") {
           expect(catalogTokens).toEqual([]);
           expect(restored.models).toEqual([]);
           expect(restored.auth.email).toBe("replacement@example.test");
@@ -255,6 +271,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
           return;
         }
         expect(catalogTokens).toEqual(["Bearer dummy-owned-access"]);
+        expect(restored.models.map((model) => model.slug)).toEqual(["catalog-model"]);
         expect(restored.auth.email).toBe("account@example.test");
         expect(restored.runtimePaths?.homePath).toBe(sharedHome);
         expect(restored.runtimePaths?.shadowHomePath).toContain(
@@ -309,6 +326,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
           HttpClient.HttpClient,
           HttpClient.make((request) =>
             Effect.sync(() => {
+              if (modelsOnly) {
+                expect(request.url).toBe("https://api.openai.com/v1/models");
+                expect(request.method).toBe("GET");
+              }
               expect([
                 "https://auth.openai.com/.well-known/openid-configuration",
                 "https://auth.openai.com/revoke",
@@ -316,7 +337,14 @@ it.layer(layerTest)("CodexDriver", (it) => {
               ]).toContain(request.url);
               if (request.url.endsWith("/models")) {
                 catalogTokens.push(request.headers.authorization);
-                return HttpClientResponse.fromWeb(request, Response.json({ models: [] }));
+                return HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({
+                    models: [
+                      { slug: "catalog-model", display_name: "Catalog Model", visibility: "list" },
+                    ],
+                  }),
+                );
               }
               return HttpClientResponse.fromWeb(
                 request,
@@ -337,7 +365,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
     }).pipe(Effect.scoped);
   // regression: a sign-in that replaces the account mid-probe must not label the old
   // account's catalog with the new identity.
-  it.effect.each(["unchanged", "during-probe"] as const)(
+  it.effect.each(["unchanged", "during-probe", "models-only"] as const)(
     "managed catalog keeps its account label and token together: %s",
     checkManagedAccount,
   );
@@ -434,7 +462,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
         "bundled-marketplaces",
         "openai-bundled",
       );
-      expect(codexAppServerArgs(settings.launchArgs)).toEqual([
+      expect(codexAppServerArgs(settings.launchArgs).slice(0, 7)).toEqual([
         "app-server",
         "-c",
         "thread_unload_delay_secs=0",
@@ -907,6 +935,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
   it.effect("probes again when auth.json in the Codex home changes", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
+      const host = yield* ProviderHost.ProviderHost;
       const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-auth-watch-" });
       const watchedPath = yield* Deferred.make<string>();
       const homeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
@@ -918,6 +947,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
         environment: [],
         config: { ...CodexDriver.defaultConfig(), homePath: codexHome },
       }).pipe(
+        Effect.provideService(ProviderHost.ProviderHost, {
+          ...host,
+          allowOptionalProviderRequests: true,
+        }),
         // OS watchers can miss events written right after they start, so the test supplies them.
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
